@@ -1,13 +1,16 @@
-import { dataApi } from "../handlers/mongodb";
-
-const dbName = "hcad";
-
 export default class HcadStore {
+  #db;
+
+  constructor(db) {
+    this.#db = db;
+  }
+
   async getLastUpdated() {
     try {
-      const { document } = await dataApi("lastUpdated", "findOne", {});
-
-      return document;
+      const result = await this.#db
+        .prepare("SELECT date FROM lastUpdated WHERE id = 1")
+        .first();
+      return { lastUpdated: result?.date ?? null };
     } catch (err) {
       console.log(err);
       return this.#err();
@@ -18,61 +21,35 @@ export default class HcadStore {
     try {
       const addressArray = address.split(" ");
       const excludeWords = [
-        "ST",
-        "LN",
-        "STREET",
-        "LANE",
-        "AVE",
-        "AVENUE",
-        "DR",
-        "DRIVE",
-        "JCT",
-        "JUNCTION",
-        "PKWY",
-        "PARKWAY",
-        "PL",
-        "PLACE",
-        "RD",
-        "ROAD",
-        "RTE",
-        "ROUTE",
+        "ST", "LN", "STREET", "LANE", "AVE", "AVENUE",
+        "DR", "DRIVE", "JCT", "JUNCTION", "PKWY", "PARKWAY",
+        "PL", "PLACE", "RD", "ROAD", "RTE", "ROUTE",
       ];
 
-      //We need to parse this address
-      const streetNum = addressArray[0];
+      const streetNum = parseInt(addressArray[0], 10);
       let streetName = "";
 
-      for (var i = 1; i < addressArray.length; i++) {
-        if (excludeWords.indexOf(addressArray[i].toUpperCase()) < 0)
+      for (let i = 1; i < addressArray.length; i++) {
+        if (!excludeWords.includes(addressArray[i].toUpperCase())) {
           streetName += " " + addressArray[i];
+        }
       }
+      streetName = streetName.trim();
 
-      const query = {
-        pipeline: [
-          {
-            $match: {
-              $and: [
-                { streetNum: { $numberLong: streetNum } },
-                { $text: { $search: streetName } },
-              ],
-            },
-          },
-          {
-            $project: {
-              account: 1,
-              owner: 1,
-              addr1: 1,
-              addr2: 1,
-              addr3: 1,
-              _id: 0,
-            },
-          },
-        ],
-      };
+      // Use FTS5 for address text search combined with exact streetNum match
+      const results = await this.#db
+        .prepare(
+          `SELECT h.account, h.owner, h.addr1, h.addr2, h.addr3
+           FROM hcad h
+           JOIN hcad_fts fts ON h.account = fts.account
+           WHERE h.streetNum = ?1
+             AND hcad_fts MATCH ?2
+           LIMIT 20`
+        )
+        .bind(streetNum, streetName)
+        .all();
 
-      const { documents } = await dataApi(dbName, "aggregate", query);
-
-      return documents;
+      return results.results;
     } catch (err) {
       console.log(err);
       return this.#err();
@@ -81,14 +58,11 @@ export default class HcadStore {
 
   async getProperty(account) {
     try {
-      const query = {
-        filter: {
-          account,
-        },
-      };
-
-      const { document } = await dataApi(dbName, "findOne", query);
-      return document;
+      const result = await this.#db
+        .prepare("SELECT * FROM hcad WHERE account = ?1")
+        .bind(account)
+        .first();
+      return result;
     } catch (err) {
       console.log(err);
       return this.#err();
@@ -98,219 +72,104 @@ export default class HcadStore {
   async getComps(account) {
     try {
       const subjectProperty = await this.getProperty(account);
-      const hoodCode = subjectProperty.hoodCode;
-      const sqFt = subjectProperty.sqFt;
-      const accrDepPct = subjectProperty.accrDepPct;
-      const cadAdj = subjectProperty.cadAdj;
-      const cduAdj = subjectProperty.cduAdj;
-      const grdAdj = subjectProperty.grdAdj;
-      const imprvVal = subjectProperty.imprvVal;
 
-      let pipelineArrMatch = [
-        { hoodCode: hoodCode },
-        { accrDepPct: { $lt: 1.0 } },
-        {
-          $and: [{ sqFt: { $lt: sqFt * 1.1 } }, { sqFt: { $gt: sqFt * 0.9 } }],
-        },
-        {
-          $and: [
-            { accrDepPct: { $lt: accrDepPct + 0.05 } },
-            { accrDepPct: { $gt: accrDepPct - 0.05 } },
-          ],
-        },
-        {
-          $and: [
-            { imprvVal: { $lt: imprvVal * 1.25 } },
-            { imprvVal: { $gt: imprvVal * 0.75 } },
-          ],
-        },
-        { account: { $ne: account } },
+      if (!subjectProperty) {
+        return this.#err("Property not found");
+      }
+
+      const { hoodCode, sqFt, accrDepPct, cadAdj, cduAdj, grdAdj, imprvVal } =
+        subjectProperty;
+
+      // Build dynamic WHERE clauses for optional adjustments
+      let conditions = `
+        hoodCode = ?1
+        AND accrDepPct < 1.0
+        AND sqFt BETWEEN ?2 AND ?3
+        AND accrDepPct BETWEEN ?4 AND ?5
+        AND imprvVal BETWEEN ?6 AND ?7
+        AND account != ?8
+      `;
+
+      const bindings = [
+        hoodCode,
+        sqFt * 0.9,
+        sqFt * 1.1,
+        accrDepPct - 0.05,
+        accrDepPct + 0.05,
+        imprvVal * 0.75,
+        imprvVal * 1.25,
+        account,
       ];
 
+      let paramIdx = 9;
+
       if (cadAdj) {
-        pipelineArrMatch.push({
-          $and: [
-            { cadAdj: { $lt: cadAdj * 1.15 } },
-            { cadAdj: { $gt: cadAdj * 0.85 } },
-          ],
-        });
+        conditions += ` AND cadAdj BETWEEN ?${paramIdx} AND ?${paramIdx + 1}`;
+        bindings.push(cadAdj * 0.85, cadAdj * 1.15);
+        paramIdx += 2;
       }
       if (cduAdj) {
-        pipelineArrMatch.push({
-          $and: [
-            { cduAdj: { $lt: cduAdj + 0.05 } },
-            { cduAdj: { $gt: cduAdj - 0.05 } },
-          ],
-        });
+        conditions += ` AND cduAdj BETWEEN ?${paramIdx} AND ?${paramIdx + 1}`;
+        bindings.push(cduAdj - 0.05, cduAdj + 0.05);
+        paramIdx += 2;
       }
       if (grdAdj) {
-        pipelineArrMatch.push({
-          $and: [
-            { grdAdj: { $lt: grdAdj * 1.15 } },
-            { grdAdj: { $gt: grdAdj * 0.85 } },
-          ],
-        });
+        conditions += ` AND grdAdj BETWEEN ?${paramIdx} AND ?${paramIdx + 1}`;
+        bindings.push(grdAdj * 0.85, grdAdj * 1.15);
+        paramIdx += 2;
       }
 
-      const query = {
-        pipeline: [
-          {
-            $match: {
-              $and: pipelineArrMatch,
-            },
-          },
-          {
-            $project: {
-              account: 1,
-              address: { $concat: ["$addr1", ", ", "$addr2", ", ", "$addr3"] },
-              hoodCode: 1,
-              sqFt: 1,
-              landValue: 1,
-              imprvVal: 1,
-              marketValue: 1,
-              xFeatures: 1,
-              imprvValNoXf: 1,
-              yrUpdated: 1,
-              cadAdj: 1,
-              cadDesc: 1,
-              cduAdj: 1,
-              cduDesc: 1,
-              grdAdj: 1,
-              grdDesc: 1,
-              cadAdjust: {
-                $cond: [
-                  { $eq: [cadAdj, 0] },
-                  { $add: [0, 0] },
-                  {
-                    $round: [
-                      {
-                        $subtract: [
-                          {
-                            $multiply: [
-                              { $divide: ["$imprvValNoXf", "$cadAdj"] },
-                              cadAdj,
-                            ],
-                          },
-                          "$imprvValNoXf",
-                        ],
-                      },
-                      2,
-                    ],
-                  },
-                ],
-              },
-              cduAdjust: {
-                $cond: [
-                  { $eq: [cduAdj, 0] },
-                  { $add: [0, 0] },
-                  {
-                    $round: [
-                      {
-                        $subtract: [
-                          {
-                            $multiply: [
-                              { $divide: ["$imprvValNoXf", "$cduAdj"] },
-                              cduAdj,
-                            ],
-                          },
-                          "$imprvValNoXf",
-                        ],
-                      },
-                      2,
-                    ],
-                  },
-                ],
-              },
-              grdAdjust: {
-                $cond: [
-                  { $eq: [grdAdj, 0] },
-                  { $add: [0, 0] },
-                  {
-                    $round: [
-                      {
-                        $subtract: [
-                          {
-                            $multiply: [
-                              { $divide: ["$imprvValNoXf", "$grdAdj"] },
-                              grdAdj,
-                            ],
-                          },
-                          "$imprvValNoXf",
-                        ],
-                      },
-                      2,
-                    ],
-                  },
-                ],
-              },
-            },
-          },
-          {
-            $project: {
-              account: 1,
-              address: 1,
-              hoodCode: 1,
-              sqFt: 1,
-              landValue: 1,
-              imprvVal: 1,
-              marketValue: 1,
-              xFeatures: 1,
-              imprvValNoXf: 1,
-              yrUpdated: 1,
-              cadAdj: 1,
-              cadDesc: 1,
-              cduAdj: 1,
-              cduDesc: 1,
-              grdAdj: 1,
-              grdDesc: 1,
-              cadAdjust: 1,
-              cduAdjust: 1,
-              grdAdjust: 1,
-              adjImpValue: {
-                $round: [
-                  {
-                    $add: [
-                      "$cadAdjust",
-                      "$cduAdjust",
-                      "$grdAdjust",
-                      "$imprvValNoXf",
-                    ],
-                  },
-                  2,
-                ],
-              },
-              adjSqFtValue: {
-                $round: [
-                  {
-                    $divide: [
-                      {
-                        $add: [
-                          "$cadAdjust",
-                          "$cduAdjust",
-                          "$grdAdjust",
-                          "$imprvValNoXf",
-                        ],
-                      },
-                      "$sqFt",
-                    ],
-                  },
-                  2,
-                ],
-              },
-            },
-          },
-          {
-            $sort: {
-              adjSqFtValue: 1,
-            },
-          },
-          {
-            $limit: 10,
-          },
-        ],
-      };
+      // Replicate the MongoDB aggregation's computed fields in SQL
+      const query = `
+        SELECT
+          account,
+          addr1 || ', ' || addr2 || ', ' || addr3 AS address,
+          hoodCode,
+          sqFt,
+          landValue,
+          imprvVal,
+          marketValue,
+          xFeatures,
+          imprvValNoXf,
+          yrUpdated,
+          cadAdj,
+          cadDesc,
+          cduAdj,
+          cduDesc,
+          grdAdj,
+          grdDesc,
+          CASE WHEN ${cadAdj} = 0 THEN 0.0
+               ELSE ROUND((imprvValNoXf / cadAdj * ${cadAdj}) - imprvValNoXf, 2)
+          END AS cadAdjust,
+          CASE WHEN ${cduAdj} = 0 THEN 0.0
+               ELSE ROUND((imprvValNoXf / cduAdj * ${cduAdj}) - imprvValNoXf, 2)
+          END AS cduAdjust,
+          CASE WHEN ${grdAdj} = 0 THEN 0.0
+               ELSE ROUND((imprvValNoXf / grdAdj * ${grdAdj}) - imprvValNoXf, 2)
+          END AS grdAdjust,
+          ROUND(
+            (CASE WHEN ${cadAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / cadAdj * ${cadAdj}) - imprvValNoXf END)
+            + (CASE WHEN ${cduAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / cduAdj * ${cduAdj}) - imprvValNoXf END)
+            + (CASE WHEN ${grdAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / grdAdj * ${grdAdj}) - imprvValNoXf END)
+            + imprvValNoXf,
+            2
+          ) AS adjImpValue,
+          ROUND(
+            ((CASE WHEN ${cadAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / cadAdj * ${cadAdj}) - imprvValNoXf END)
+            + (CASE WHEN ${cduAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / cduAdj * ${cduAdj}) - imprvValNoXf END)
+            + (CASE WHEN ${grdAdj} = 0 THEN 0.0 ELSE (imprvValNoXf / grdAdj * ${grdAdj}) - imprvValNoXf END)
+            + imprvValNoXf) / sqFt,
+            2
+          ) AS adjSqFtValue
+        FROM hcad
+        WHERE ${conditions}
+        ORDER BY adjSqFtValue ASC
+        LIMIT 10
+      `;
 
-      const { documents } = await dataApi(dbName, "aggregate", query);
+      const stmt = this.#db.prepare(query);
+      const { results: documents } = await stmt.bind(...bindings).all();
+
       return { subjectProperty, comps: documents };
     } catch (err) {
       console.log(err);
@@ -327,7 +186,6 @@ export default class HcadStore {
       },
     };
     if (details) errorResponse.error.details = details;
-
     return errorResponse;
   }
 }

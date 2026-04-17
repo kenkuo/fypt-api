@@ -1,2 +1,1 @@
-MONGODB_API_KEY=
-MONGODB_API_ID=
+# No secrets needed — D1 is configured via wrangler.toml bindings

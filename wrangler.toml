@@ -1,23 +1,24 @@
 name = "fypt-api"
 main = "src/index.js"
-compatibility_date = "2022-09-20"
+compatibility_date = "2024-01-01"
 account_id = "c91024dfb25c85e3d19e6be4c12e4d44"
-node_compat = false
 
 [vars]
-MONGODB_DATA_SOURCE = "FYPT"
-MONGODB_DATABASE = "fypt"
+VERSION = "1.0.0"
 
-# [[r2_buckets]]
-# binding = 'REPORTSTORAGE' # <~ valid JavaScript variable name
-# bucket_name = 'fypt-reports'
+# D1 Database binding
+# Create with: wrangler d1 create fypt-db
+# Then add the database_id below
+[[d1_databases]]
+binding = "DB"
+database_name = "fypt-db"
+database_id = "local-dev-placeholder"
 
 [env.dev.vars]
-MONGODB_DATA_SOURCE = "FYPT"
-MONGODB_DATABASE = "fypt"
+VERSION = "1.0.0-dev"
 
-[[env.dev.r2_buckets]]
-binding = 'REPORTSTORAGE' # <~ valid JavaScript variable name
-bucket_name = 'fypt-reports'
-preview_bucket_name = 'fypt-reports-dev'
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "fypt-db-dev"
+database_id = "local-dev-placeholder"
 

@@ -2,17 +2,17 @@
   "name": "fypt-api",
   "version": "0.0.0",
   "devDependencies": {
-    "wrangler": "^2.1.9",
-    "yarn-release": "^1.10.5"
+    "wrangler": "^3"
   },
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
     "start": "wrangler dev",
-    "deploy": "wrangler publish",
-    "release": "release --push --nopublish --patch",
-    "postrelease": "wrangler publish",
-    "tail": "wrangler tail"
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "db:create": "wrangler d1 create fypt-db",
+    "db:schema": "wrangler d1 execute fypt-db --file=schema.sql",
+    "db:schema:local": "wrangler d1 execute fypt-db --local --file=schema.sql"
   },
   "dependencies": {
     "itty-router": "^4.0.0-next.46"
